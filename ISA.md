@@ -133,7 +133,7 @@ Two hex digits per byte, `@` sets the address in hex, and `//` starts a comment.
 ## Sample: Fibonacci into memory
 
 Writes the first 14 Fibonacci numbers (0 to 233, all that fit in 8 bits) to `0x80`–`0x8D`.
-The last `ADD` wraps past 255; that value is never stored.
+On the last pass, both Fibonacci `ADD`s wrap past 255; those values are never stored.
 
 ```asm
         LDI   R0, 0         ; a
