@@ -1,0 +1,263 @@
+/// Two passes: read each line and give it an address, then fill in labels and write the bytes.
+/// Every faulty line is reported, not only the first.
+namespace blood_cpu.assembler
+
+/// Everything wrong with a source file, in line order.
+@derive(Eq, Show)
+pub struct Rejected { pub faults: Vec<blood_cpu.image.Fault> }
+
+/// Why one line is wrong; the caller adds the line number.
+priv struct Bad { message: str }
+
+/// A number, or a label to look up in the second pass.
+priv enum Value {
+    Num(i64)
+    Label(str)
+}
+
+priv enum Body {
+    Code { op: blood_cpu.isa.Op, rd: u8, rs: u8, arg: Value }
+    Data(Vec<Value>)
+}
+
+priv struct Item { line: u64, addr: u64, body: Body }
+
+@derive(Copy)
+priv struct Label { addr: u64, line: u64 }
+
+/// Reads one line's tokens from left to right.
+priv struct Reader { tokens: Vec<blood_cpu.lexer.Token>, at: u64 }
+
+/// The first pass's results.
+priv struct Program {
+    items: Vec<Item>
+    labels: Map<str, Label>
+    addr: u64
+}
+
+/// Assembles `source` into a memory image.
+pub fn assemble(source: str) -> blood_cpu.image.Image fails { Rejected } {
+    let faults: Vec<blood_cpu.image.Fault> = []
+    let p = Program { items: [], labels: Map.new(), addr: 0 }
+    let line: u64 = 0
+    for text in source.lines() {
+        line += 1
+        try { read_line(text, line, mut p)? } catch {
+            Bad { message } => faults.push(blood_cpu.image.Fault { line, message: message.clone() })
+        }
+    }
+
+    let image = blood_cpu.image.Image.new()
+    let owner: Vec<u64> = Vec.filled(blood_cpu.isa.MEM_SIZE, 0)
+    for item in p.items {
+        try { emit(item, p.labels, mut image, mut owner)? } catch {
+            Bad { message } => faults.push(blood_cpu.image.Fault { line: item.line, message: message.clone() })
+        }
+    }
+    if !faults.is_empty() {
+        faults.sort_by { a, b => a.line.cmp(b.line) }
+        fail Rejected { faults }
+    }
+    image
+}
+
+priv fn read_line(text: str, line: u64, mut p: Program) fails { Bad } {
+    let tokens = blood_cpu.lexer.tokenize(text) catch {
+        blood_cpu.lexer.Error { message } => fail Bad { message: message.clone() }
+    }
+    let r = Reader { tokens, at: 0 }
+    while r.at + 1 < r.tokens.len() && r.tokens[r.at + 1] == .Colon {
+        define_label(r.tokens[r.at], line, mut p)?
+        r.at += 2
+    }
+    if r.at == r.tokens.len() { return }
+    let .Word(word) = r.tokens[r.at].clone() else {
+        fail Bad { message: "expected an instruction, got ${r.tokens[r.at].describe()}" }
+    }
+    r.at += 1
+
+    if word.starts_with(".") {
+        directive(word, line, mut r, mut p)?
+        return
+    }
+    let .Some(op) = blood_cpu.isa.Op.from_name(word) else {
+        fail Bad { message: "unknown instruction `$word`" }
+    }
+    // The address moves on even if the operands are wrong, so later labels stay right.
+    let addr = p.addr
+    p.addr += 2
+    if addr % 2 == 1 {
+        fail Bad { message: "`${op.name()}` would start at odd address ${hex(addr)}; add a `.byte 0` or `.org` before it" }
+    }
+    let body = operands(op, mut r)?
+    end_of_line(r)?
+    p.items.push(Item { line, addr, body })
+}
+
+priv fn define_label(t: blood_cpu.lexer.Token, line: u64, mut p: Program) fails { Bad } {
+    let .Word(name) = t.clone() else {
+        fail Bad { message: "expected a label before `:`, got ${t.describe()}" }
+    }
+    if name.starts_with(".") { fail Bad { message: "a label can't start with `.`: `$name`" } }
+    if blood_cpu.isa.Op.from_name(name) is .Some(_) || register(name) is .Some(_) {
+        fail Bad { message: "`$name` is reserved and can't be a label" }
+    }
+    if p.labels.get_view(name) is .Some(old) {
+        fail Bad { message: "label `$name` is already defined on line ${old.line}" }
+    }
+    p.labels.insert(name, Label { addr: p.addr, line })
+}
+
+priv fn directive(name: str, line: u64, mut r: Reader, mut p: Program) fails { Bad } {
+    match std.text.ascii_lower_str(name) {
+        ".org" => {
+            let .Num(n) = value(mut r)? else { fail Bad { message: "`.org` needs a number, not a label" } }
+            end_of_line(r)?
+            if n < 0 || n > 255 { fail Bad { message: "`.org` address $n is out of range 0 to 255" } }
+            p.addr = n.to_u64()
+        },
+        ".byte" => {
+            let values: Vec<Value> = [value(mut r)?]
+            while r.at < r.tokens.len() {
+                expect(mut r, .Comma)?
+                values.push(value(mut r)?)
+            }
+            let addr = p.addr
+            p.addr += values.len()
+            p.items.push(Item { line, addr, body: .Data(values) })
+        },
+        _ => fail Bad { message: "unknown directive `$name`" },
+    }
+}
+
+priv fn operands(op: blood_cpu.isa.Op, mut r: Reader) -> Body fails { Bad } {
+    match op.shape() {
+        .Bare => .Code { op, rd: 0, rs: 0, arg: .Num(0) },
+        .RegImm => {
+            let rd = reg(mut r)?
+            expect(mut r, .Comma)?
+            .Code { op, rd, rs: 0, arg: value(mut r)? }
+        },
+        .RegReg => {
+            let rd = reg(mut r)?
+            expect(mut r, .Comma)?
+            .Code { op, rd, rs: reg(mut r)?, arg: .Num(0) }
+        },
+        .RegMem => {
+            let rd = reg(mut r)?
+            expect(mut r, .Comma)?
+            expect(mut r, .Open)?
+            let rs = reg(mut r)?
+            let arg: Value = .Num(0)
+            if r.at < r.tokens.len() && r.tokens[r.at] == .Plus {
+                r.at += 1
+                arg = value(mut r)?
+            }
+            expect(mut r, .Close)?
+            .Code { op, rd, rs, arg }
+        },
+        .Target => .Code { op, rd: 0, rs: 0, arg: value(mut r)? },
+    }
+}
+
+/// The next token, or a fault that names what was expected.
+priv fn next(mut r: Reader, wanted: str) -> blood_cpu.lexer.Token fails { Bad } {
+    let .Some(t) = r.tokens.get_cloned(r.at) else {
+        fail Bad { message: "expected $wanted at the end of the line" }
+    }
+    r.at += 1
+    t
+}
+
+priv fn expect(mut r: Reader, want: blood_cpu.lexer.Token) fails { Bad } {
+    let got = next(mut r, want.describe())?
+    if got != want { fail Bad { message: "expected ${want.describe()}, got ${got.describe()}" } }
+}
+
+priv fn end_of_line(r: Reader) fails { Bad } {
+    if r.at < r.tokens.len() {
+        fail Bad { message: "unexpected ${r.tokens[r.at].describe()} after the instruction" }
+    }
+}
+
+priv fn reg(mut r: Reader) -> u8 fails { Bad } {
+    let t = next(mut r, "a register (R0 to R3)")?
+    if t is .Word(w) {
+        if register(w) is .Some(n) { return n }
+    }
+    fail Bad { message: "expected a register (R0 to R3), got ${t.describe()}" }
+}
+
+priv fn register(name: str) -> Option<u8> {
+    match std.text.ascii_upper_str(name) {
+        "R0" => .Some(0),
+        "R1" => .Some(1),
+        "R2" => .Some(2),
+        "R3" => .Some(3),
+        _ => .None,
+    }
+}
+
+priv fn value(mut r: Reader) -> Value fails { Bad } {
+    let t = next(mut r, "a number or label")?
+    if t is .Num(n) { return .Num(n) }
+    if t is .Word(w) {
+        if register(w) is .None && !w.starts_with(".") { return .Label(w.clone()) }
+    }
+    fail Bad { message: "expected a number or label, got ${t.describe()}" }
+}
+
+/// Second pass: writes one item's bytes.
+priv fn emit(item: Item, labels: Map<str, Label>, mut image: blood_cpu.image.Image, mut owner: Vec<u64>) fails { Bad } {
+    let bytes: Vec<u8> = []
+    match item.body {
+        .Code { op, rd, rs, arg } => {
+            let imm = if op.shape() is .Target { target(arg, labels)? } else { byte(arg, labels)? }
+            bytes.push(blood_cpu.isa.Instr { op, rd, rs, imm }.high())
+            bytes.push(imm)
+        },
+        .Data(values) => {
+            for v in values { bytes.push(byte(v, labels)?) }
+        },
+    }
+    for i in 0..bytes.len() {
+        let addr = item.addr + i
+        if addr >= blood_cpu.isa.MEM_SIZE {
+            fail Bad { message: "the program goes past the last address, 0xFF" }
+        }
+        if !image.place(addr, bytes[i]) {
+            fail Bad { message: "address ${hex(addr)} is already used by line ${owner[addr]}" }
+        }
+        owner[addr] = item.line
+    }
+}
+
+priv fn lookup(v: Value, labels: Map<str, Label>) -> i64 fails { Bad } {
+    match v {
+        .Num(n) => n,
+        .Label(name) => {
+            let .Some(label) = labels.get_view(name) else {
+                fail Bad { message: "label `$name` is not defined" }
+            }
+            label.addr.to_i64()
+        },
+    }
+}
+
+priv fn byte(v: Value, labels: Map<str, Label>) -> u8 fails { Bad } {
+    let n = lookup(v, labels)?
+    if n < -128 || n > 255 { fail Bad { message: "value $n is out of range -128 to 255" } }
+    n.to_u8()
+}
+
+priv fn target(v: Value, labels: Map<str, Label>) -> u8 fails { Bad } {
+    let n = lookup(v, labels)?
+    if n < 0 || n > 255 { fail Bad { message: "jump target $n is out of range 0 to 255" } }
+    if n % 2 == 1 { fail Bad { message: "jump target ${hex(n.to_u64())} is odd; instructions start at even addresses" } }
+    n.to_u8()
+}
+
+/// `0x1F`; addresses past 0xFF are shown in decimal.
+priv fn hex(addr: u64) -> str {
+    if addr < blood_cpu.isa.MEM_SIZE { "0x${blood_cpu.isa.hex2(addr.to_u8())}" } else { "$addr" }
+}

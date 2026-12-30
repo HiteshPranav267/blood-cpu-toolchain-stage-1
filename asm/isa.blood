@@ -1,0 +1,143 @@
+/// The instruction set in ISA.md: one table of opcodes, and the 16-bit encoding.
+namespace blood_cpu.isa
+
+/// Bytes of memory, shared by code and data.
+pub const MEM_SIZE: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum Op {
+    Halt
+    Ldi
+    Load
+    Store
+    Mov
+    Add
+    Sub
+    And
+    Or
+    Xor
+    Jmp
+    Beq
+    Bcs
+}
+
+/// Which operands an instruction takes, and so which fields it uses.
+@derive(Copy, Eq, Show)
+pub enum Shape {
+    /// `HALT`
+    Bare
+    /// `LDI Rd, imm8`
+    RegImm
+    /// `LOAD Rd, [Rs+imm8]`
+    RegMem
+    /// `ADD Rd, Rs`
+    RegReg
+    /// `JMP addr`
+    Target
+}
+
+/// Every instruction; an opcode is its position here.
+pub const OPS: [Op; 13] = [.Halt, .Ldi, .Load, .Store, .Mov, .Add, .Sub, .And, .Or, .Xor, .Jmp, .Beq, .Bcs]
+
+/// The mnemonic, in capitals.
+pub fn Op.name(op: Op) -> str {
+    match op {
+        .Halt => "HALT",
+        .Ldi => "LDI",
+        .Load => "LOAD",
+        .Store => "STORE",
+        .Mov => "MOV",
+        .Add => "ADD",
+        .Sub => "SUB",
+        .And => "AND",
+        .Or => "OR",
+        .Xor => "XOR",
+        .Jmp => "JMP",
+        .Beq => "BEQ",
+        .Bcs => "BCS",
+    }
+}
+
+pub fn Op.shape(op: Op) -> Shape {
+    match op {
+        .Halt => .Bare,
+        .Ldi => .RegImm,
+        .Load | .Store => .RegMem,
+        .Mov | .Add | .Sub | .And | .Or | .Xor => .RegReg,
+        .Jmp | .Beq | .Bcs => .Target,
+    }
+}
+
+/// The 4-bit opcode.
+pub fn Op.code(op: Op) -> u8 {
+    for i in 0..OPS.len() {
+        if OPS[i] == op { return i.to_u8() }
+    }
+    0
+}
+
+/// The instruction for a 4-bit opcode, or `.None` if it is reserved.
+pub fn Op.from_code(code: u8) -> Option<Op> {
+    let i = code.to_u64()
+    if i < OPS.len() { .Some(OPS[i]) } else { .None }
+}
+
+/// The instruction called `name`, ignoring case.
+pub fn Op.from_name(name: str) -> Option<Op> {
+    let upper = std.text.ascii_upper_str(name)
+    for op in OPS {
+        if op.name() == upper { return .Some(op) }
+    }
+    .None
+}
+
+/// A decoded instruction. `rd` and `rs` are 0 to 3.
+@derive(Copy, Eq, Show)
+pub struct Instr {
+    pub op: Op
+    pub rd: u8 = 0
+    pub rs: u8 = 0
+    pub imm: u8 = 0
+}
+
+/// The first byte: opcode, `rd` and `rs`. The second byte is `imm`.
+pub fn Instr.high(i: Instr) -> u8 {
+    (i.op.code() << 4) | ((i.rd & 3) << 2) | (i.rs & 3)
+}
+
+/// Decodes any two bytes; `.None` means a reserved opcode.
+pub fn decode(high: u8, low: u8) -> Option<Instr> {
+    if Op.from_code(high >> 4) is .Some(op) {
+        .Some(Instr { op, rd: (high >> 2) & 3, rs: high & 3, imm: low })
+    } else {
+        .None
+    }
+}
+
+/// Whether the assembler can produce `i`: unused fields are 0 and a jump target is even.
+pub fn Instr.is_canonical(i: Instr) -> bool {
+    match i.op.shape() {
+        .Bare => i.rd == 0 && i.rs == 0 && i.imm == 0,
+        .RegImm => i.rs == 0,
+        .RegMem => true,
+        .RegReg => i.imm == 0,
+        .Target => i.rd == 0 && i.rs == 0 && i.imm % 2 == 0,
+    }
+}
+
+/// Two hex digits, in capitals.
+pub fn hex2(b: u8) -> str {
+    std.enc.hex_str_in([b], .Upper)
+}
+
+/// The instruction in assembly syntax.
+pub fn Instr.to_text(i: Instr) -> str {
+    let name = i.op.name()
+    match i.op.shape() {
+        .Bare => name,
+        .RegImm => "$name R${i.rd}, 0x${hex2(i.imm)}",
+        .RegMem => "$name R${i.rd}, [R${i.rs}+0x${hex2(i.imm)}]",
+        .RegReg => "$name R${i.rd}, R${i.rs}",
+        .Target => "$name 0x${hex2(i.imm)}",
+    }
+}

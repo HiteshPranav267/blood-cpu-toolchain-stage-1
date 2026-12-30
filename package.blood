@@ -1,0 +1,7 @@
+/// The blood-cpu toolchain. Run it with `blood run -- asm FILE`.
+Package {
+    name: "blood_cpu"
+    version: "0.1.0"
+    entry: "blood_cpu.main"
+    caps: [.Env, .Fs, .Stdio]
+}

@@ -1,0 +1,132 @@
+/// A program image: the 256 bytes of memory, and which of them the program sets.
+namespace blood_cpu.image
+
+@derive(Eq)
+pub struct Image {
+    pub bytes: Vec<u8>
+    pub used: Vec<bool>
+}
+
+/// One line of a listing: `len` bytes at `addr`, and the assembly for them.
+pub struct Row {
+    pub addr: u64
+    pub len: u64
+    pub text: str
+}
+
+/// A problem on one line of a source or hex file. Lines count from 1.
+@derive(Eq, Show)
+pub struct Fault {
+    pub line: u64
+    pub message: str
+}
+
+pub fn Image.new() -> Image {
+    Image {
+        bytes: Vec.filled(blood_cpu.isa.MEM_SIZE, 0),
+        used: Vec.filled(blood_cpu.isa.MEM_SIZE, false),
+    }
+}
+
+/// Sets the byte at `addr`; false if it was already set.
+pub fn Image.place(mut m: Image, addr: u64, b: u8) -> bool {
+    if m.used[addr] { return false }
+    m.bytes[addr] = b
+    m.used[addr] = true
+    true
+}
+
+/// The set bytes in order, as instructions where they read as one and `.byte` where they don't.
+pub fn Image.rows(m: Image) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let at: u64 = 0
+    while at < m.bytes.len() {
+        if !m.used[at] {
+            at += 1
+        } else {
+            let row = row_at(m, at)
+            at += row.len
+            rows.push(move row)
+        }
+    }
+    rows
+}
+
+priv fn row_at(m: Image, addr: u64) -> Row {
+    if addr % 2 == 0 && m.used[addr + 1] {
+        if blood_cpu.isa.decode(m.bytes[addr], m.bytes[addr + 1]) is .Some(i) && i.is_canonical() {
+            return Row { addr, len: 2, text: i.to_text() }
+        }
+    }
+    Row { addr, len: 1, text: ".byte 0x${blood_cpu.isa.hex2(m.bytes[addr])}" }
+}
+
+/// Assembly source that assembles back to the same image.
+pub fn Image.disassemble(m: Image) -> str {
+    let out = ""
+    let next: u64 = 0
+    for row in m.rows() {
+        let at = blood_cpu.isa.hex2(row.addr.to_u8())
+        if row.addr != next { out.push(".org 0x$at\n") }
+        out.push("${row.text}\n")
+        next = row.addr + row.len
+    }
+    out
+}
+
+/// The `.hex` file: `$$readmemh` text with the assembly in comments.
+pub fn Image.to_hex(m: Image) -> str {
+    let out = ""
+    let next: u64 = 0
+    for row in m.rows() {
+        let at = blood_cpu.isa.hex2(row.addr.to_u8())
+        if row.addr != next { out.push("@$at\n") }
+        out.push(blood_cpu.isa.hex2(m.bytes[row.addr]))
+        if row.len == 2 { out.push(" ${blood_cpu.isa.hex2(m.bytes[row.addr + 1])}") } else { out.push("   ") }
+        out.push(" // $at: ${row.text}\n")
+        next = row.addr + row.len
+    }
+    out
+}
+
+/// Reads a `.hex` file: hex bytes, `@` addresses and `//` comments. Stops at the first fault.
+pub fn Image.from_hex(text: str) -> Image fails { Fault } {
+    let m = Image.new()
+    let at: u64 = 0
+    let line: u64 = 0
+    for raw in text.lines() {
+        line += 1
+        for word in raw.split("//")[0].replace("\t", " ").replace("\r", " ").split(" ") {
+            if word.is_empty() { continue }
+            if word.starts_with("@") {
+                let .Some(addr) = parse_hex_byte(word[1..]) else {
+                    fail Fault { line, message: "bad address `$word`: expected @00 to @FF" }
+                }
+                at = addr.to_u64()
+                continue
+            }
+            let .Some(b) = parse_hex_byte(word) else {
+                fail Fault { line, message: "bad byte `$word`: expected 00 to FF" }
+            }
+            if at >= m.bytes.len() {
+                fail Fault { line, message: "the program goes past the last address, 0xFF" }
+            }
+            if !m.place(at, b) {
+                fail Fault { line, message: "address 0x${blood_cpu.isa.hex2(at.to_u8())} is set twice" }
+            }
+            at += 1
+        }
+    }
+    m
+}
+
+/// One or two hex digits.
+priv fn parse_hex_byte(s: str) -> Option<u8> {
+    if s.len() == 0 || s.len() > 2 { return .None }
+    let v: u8 = 0
+    for i in 0..s.len() {
+        let .Some(d) = std.enc.hex_nibble(s.byte(i)) else { return .None }
+        v = (v << 4) | d
+    }
+    .Some(v)
+}

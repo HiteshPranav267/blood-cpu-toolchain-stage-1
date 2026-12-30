@@ -1,0 +1,118 @@
+/// Splits one line of assembly into tokens.
+namespace blood_cpu.lexer
+
+@derive(Eq, Show)
+pub enum Token {
+    /// A mnemonic, register, label or directive such as `.org`.
+    Word(str)
+    Num(i64)
+    Comma
+    Colon
+    Plus
+    Open
+    Close
+}
+
+/// Why a line could not be split.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+/// Numbers past this are refused while reading, so they can't overflow. Range checks come later.
+const NUM_LIMIT: i64 = 65535
+
+/// How a token reads in an error message.
+pub fn Token.describe(t: Token) -> str {
+    match t {
+        .Word(w) => "`$w`",
+        .Num(n) => "`$n`",
+        .Comma => "`,`",
+        .Colon => "`:`",
+        .Plus => "`+`",
+        .Open => "`[`",
+        .Close => "`]`",
+    }
+}
+
+/// The tokens of `line`, up to a `;` comment.
+pub fn tokenize(line: str) -> Vec<Token> fails { Error } {
+    let out: Vec<Token> = []
+    let n = line.len()
+    let i: u64 = 0
+    while i < n {
+        let c = line.byte(i)
+        if c == ';' { break }
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+            continue
+        }
+        if is_word_start(c) {
+            let end = word_end(line, i + 1)
+            out.push(.Word(line[i..end].clone()))
+            i = end
+            continue
+        }
+        if is_digit(c) || (c == '-' && i + 1 < n && is_digit(line.byte(i + 1))) {
+            let end = word_end(line, i + 1)
+            out.push(.Num(number(line[i..end])?))
+            i = end
+            continue
+        }
+        out.push(symbol(c)?)
+        i += 1
+    }
+    out
+}
+
+priv fn symbol(c: u8) -> Token fails { Error } {
+    match c {
+        ',' => .Comma,
+        ':' => .Colon,
+        '+' => .Plus,
+        '[' => .Open,
+        ']' => .Close,
+        _ => {
+            if c > 32 && c < 127 {
+                let shown = ""
+                shown.push_byte(c)
+                fail Error { message: "unexpected character `$shown`" }
+            }
+            fail Error { message: "unexpected character: only ASCII is allowed outside comments" }
+        },
+    }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_word_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '.'
+}
+
+/// The end of the run of letters, digits and `_` from `from`.
+priv fn word_end(line: str, from: u64) -> u64 {
+    let i = from
+    while i < line.len() && line.byte(i) != '.' && (is_word_start(line.byte(i)) || is_digit(line.byte(i))) {
+        i += 1
+    }
+    i
+}
+
+/// Reads decimal or `0x` hex, with an optional `-`.
+priv fn number(text: str) -> i64 fails { Error } {
+    let negative = text.starts_with("-")
+    let at: u64 = if negative { 1 } else { 0 }
+    let base: i64 = 10
+    if text[at..].starts_with("0x") || text[at..].starts_with("0X") {
+        base = 16
+        at += 2
+    }
+    if at == text.len() { fail Error { message: "bad number `$text`" } }
+    let v: i64 = 0
+    while at < text.len() {
+        let digit = (std.enc.hex_nibble(text.byte(at)) ?? 99).to_i64()
+        if digit >= base { fail Error { message: "bad number `$text`" } }
+        v = v * base + digit
+        if v > NUM_LIMIT { fail Error { message: "number `$text` is too big" } }
+        at += 1
+    }
+    if negative { -v } else { v }
+}

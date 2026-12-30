@@ -1,0 +1,4 @@
+.blood/
+*.wasm
+/blood-cpu
+/examples/*.hex
