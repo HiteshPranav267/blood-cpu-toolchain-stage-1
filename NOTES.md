@@ -35,3 +35,13 @@ A log of Blood quirks, missing features and workarounds. Only things seen by run
 - `@derive(cli.Command)` on an enum gives subcommands, `--help` and exit code 2 with no dependency.
 - The lexer is hand-written: the syntax is small, and this keeps the package free of dependencies.
 - Property tests run in Blood's VM. 1,000 seeds of our four take 20 to 30 seconds per group.
+
+## Web page (Stage 4, built early)
+
+- **No mutable globals**, so exports can't remember the CPU. The page owns a 264-byte state buffer
+  and passes it to every call.
+- `[u8]` parameters become a pointer and a length in JavaScript. `blood_alloc` and `blood_free` are
+  exported for the buffers. Call `__wasm_call_ctors()` once first.
+- The package's `main` needs files and output, but a `cdylib` build still has no imports: only what
+  the exports reach is linked.
+- Views of `memory.buffer` go stale when memory grows, so `web/cpu.js` makes a new one per use.

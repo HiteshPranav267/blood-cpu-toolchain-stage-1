@@ -9,7 +9,8 @@ program.asm -> assembler -> .hex -> ISA emulator                    (done)
                                  -> gate-level netlist simulator    (planned)
 ```
 
-![Demo GIF placeholder](docs/demo.gif)
+<!-- Demo GIF goes here; a screenshot stands in for now. -->
+![The web page, paused partway through the Fibonacci program](docs/web.png)
 
 The CPU has 13 instructions, 4 registers and 256 bytes of memory. [ISA.md](ISA.md) is the full
 reference.
@@ -49,10 +50,25 @@ bad.asm:2: unknown instruction `FOO`
 bad.asm:3: label `x` is not defined
 ```
 
+## Web page
+
+The page runs the same assembler and emulator, compiled to WebAssembly: edit a program, assemble
+it, then step or run it while watching registers and memory. Building it also needs `wasm-ld` (the
+`lld` package).
+
+```sh
+web/build.sh
+python3 -m http.server -d web/dist   # then open http://localhost:8000
+```
+
+Each push to `main` tests the project and publishes the page to GitHub Pages. This needs one setting
+in the repository: **Settings > Pages > Source > GitHub Actions**.
+
 ## Test
 
 ```sh
 blood check && blood lint && blood test
+web/build.sh && node tests/web_smoke.mjs   # the WebAssembly module
 blood test -k random --seeds 1000   # more random programs (about 30 seconds)
 ```
 
@@ -66,16 +82,17 @@ reassembling gives the same bytes.
 | `main.blood` | The command line |
 | `asm/` | Instruction set, lexer, assembler, and the `.hex` format |
 | `emu/` | The emulator |
+| `web/` | The web page and its WebAssembly interface |
 | `examples/` | Add two numbers, a countdown loop, Fibonacci into memory |
 | `tests/` | Unit, property and command-line tests |
 
-`netlist/`, `sim/` and `web/` arrive with their stages. [NOTES.md](NOTES.md) logs what we learned
+`netlist/` and `sim/` arrive with their stages. [NOTES.md](NOTES.md) logs what we learned
 about Blood.
 
 ## Why Blood
 
 - Property tests are part of the language: a test takes a random tape, and failures shrink.
-- One codebase builds a native tool and a small WebAssembly module, which the web page will use.
+- One codebase builds a native tool and a small WebAssembly module (114 KB) for the web page.
 - Integer overflow stops the program unless you ask for wrapping, so 8-bit wrap-around is always
   written on purpose.
 - Functions declare the files and output they use, so the command-line tests run with no disk.
