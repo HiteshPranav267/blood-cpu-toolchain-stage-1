@@ -1,4 +1,4 @@
 .blood/
-*.wasm
+/web/dist/
 /blood-cpu
 /examples/*.hex

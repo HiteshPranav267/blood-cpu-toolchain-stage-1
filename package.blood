@@ -4,4 +4,5 @@ Package {
     version: "0.1.0"
     entry: "blood_cpu.main"
     caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi { symbols: ["cpu_assemble", "cpu_describe", "cpu_run"] }
 }

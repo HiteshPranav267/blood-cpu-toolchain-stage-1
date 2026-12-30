@@ -35,8 +35,19 @@ priv struct Program {
     addr: u64
 }
 
+/// An image, and the source line that set each byte (0 for bytes nothing set).
+pub struct Listing {
+    pub image: blood_cpu.image.Image
+    pub lines: Vec<u64>
+}
+
 /// Assembles `source` into a memory image.
 pub fn assemble(source: str) -> blood_cpu.image.Image fails { Rejected } {
+    assemble_listing(source)?.image
+}
+
+/// Assembles `source`, and keeps which line each byte came from.
+pub fn assemble_listing(source: str) -> Listing fails { Rejected } {
     let faults: Vec<blood_cpu.image.Fault> = []
     let p = Program { items: [], labels: Map.new(), addr: 0 }
     let line: u64 = 0
@@ -58,7 +69,7 @@ pub fn assemble(source: str) -> blood_cpu.image.Image fails { Rejected } {
         faults.sort_by { a, b => a.line.cmp(b.line) }
         fail Rejected { faults }
     }
-    image
+    Listing { image, lines: owner }
 }
 
 priv fn read_line(text: str, line: u64, mut p: Program) fails { Bad } {

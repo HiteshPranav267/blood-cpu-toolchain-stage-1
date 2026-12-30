@@ -1,0 +1,31 @@
+/// The WebAssembly interface, called natively.
+namespace blood_cpu.web_tests
+
+test "assemble, run and describe through byte buffers" {
+    let state: Vec<u8> = Vec.filled(blood_cpu.web.STATE_SIZE, 0)
+    let lines: Vec<u8> = Vec.filled(512, 0)
+    let out: Vec<u8> = Vec.filled(4096, 0)
+    let source: str = "; first\nLDI R0, 5\n\nHALT"
+    let n = blood_cpu.web.cpu_assemble(source, mut state, mut lines, mut out)
+    assert n > 0
+    assert std.text.from_utf8_slice(out.view_of()[0..n.to_u64()])?.starts_with("10 05 // 00: LDI R0, 0x05\n")
+    assert lines[0] == 2 && lines[2] == 2 && lines[4] == 4 && lines[8] == 0
+
+    let m = blood_cpu.web.cpu_describe(state, mut out).to_u64()
+    assert std.text.from_utf8_slice(out.view_of()[0..m])? == "LDI R0, 0x05"
+    assert blood_cpu.web.cpu_run(mut state, 1) == 1
+    assert state[256] == 5 && state[260] == 2 && state[263] == 0
+    assert blood_cpu.web.cpu_run(mut state, 100) == 1
+    assert state[263] == 1
+}
+
+test "faults come back with a negative length and leave the state alone" {
+    let state: Vec<u8> = Vec.filled(blood_cpu.web.STATE_SIZE, 7)
+    let lines: Vec<u8> = Vec.filled(512, 0)
+    let out: Vec<u8> = Vec.filled(4096, 0)
+    let source: str = "HALT\nFOO"
+    let n = blood_cpu.web.cpu_assemble(source, mut state, mut lines, mut out)
+    assert n < 0
+    assert std.text.from_utf8_slice(out.view_of()[0..(-n).to_u64()])? == "2: unknown instruction `FOO`"
+    assert state[0] == 7
+}

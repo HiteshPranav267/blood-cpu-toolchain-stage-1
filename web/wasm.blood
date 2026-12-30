@@ -1,0 +1,86 @@
+/// The functions the web page calls. The page owns every buffer, so nothing is stored here.
+///
+/// The CPU state is 264 bytes: memory at 0, R0 to R3 at 256, PC at 260, Z at 261, C at 262 and
+/// the status at 263 (0 running, 1 halted, 2 illegal instruction).
+namespace blood_cpu.web
+
+pub const STATE_SIZE: u64 = 264
+
+const REGS: u64 = 256
+const PC: u64 = 260
+const Z: u64 = 261
+const C: u64 = 262
+const STATUS: u64 = 263
+
+/// Assembles UTF-8 `source`. On success, resets `state` with the program loaded, sets `lines[a]` to
+/// the source line of the byte at address `a` (low byte at `2a`, high byte at `2a + 1`), writes the
+/// `.hex` text to `out` and returns its length. On failure, writes `line: message` rows to `out`
+/// and returns minus their length. Text that doesn't fit `out` is cut.
+@export("cpu_assemble")
+pub fn cpu_assemble(source: [u8], mut state: [u8], mut lines: [u8], mut out: [u8]) -> i32 {
+    let text = std.text.from_utf8_lossy(source)
+    try {
+        let listing = blood_cpu.assembler.assemble_listing(text)?
+        store(blood_cpu.emu.Cpu.new(listing.image.bytes.clone()), mut state)
+        for a in 0..blood_cpu.isa.MEM_SIZE {
+            lines[2 * a] = (listing.lines[a] & 255).to_u8()
+            lines[2 * a + 1] = (listing.lines[a] >> 8).to_u8()
+        }
+        write(listing.image.to_hex(), mut out).to_i32()
+    } catch {
+        blood_cpu.assembler.Rejected { faults } => {
+            let rows = std.text.join(["${f.line}: ${f.message}" for f in faults], "\n")
+            -(write(rows, mut out).to_i32())
+        },
+    }
+}
+
+/// Runs at most `max_steps` instructions and returns how many ran.
+@export("cpu_run")
+pub fn cpu_run(mut state: [u8], max_steps: u32) -> u32 {
+    let cpu = load(state)
+    let steps = cpu.run(max_steps.to_u64())
+    store(cpu, mut state)
+    steps.to_u32()
+}
+
+/// Writes the instruction at PC to `out` as assembly, and returns its length.
+@export("cpu_describe")
+pub fn cpu_describe(state: [u8], mut out: [u8]) -> u32 {
+    let text = if load(state).current() is .Some(i) { i.to_text() } else { "(illegal)" }
+    write(text, mut out).to_u32()
+}
+
+priv fn load(state: [u8]) -> blood_cpu.emu.Cpu {
+    let cpu = blood_cpu.emu.Cpu.new(state[0..blood_cpu.isa.MEM_SIZE].to_vec())
+    for i in 0..4u64 { cpu.regs[i] = state[REGS + i] }
+    cpu.pc = state[PC] & 0xFE
+    cpu.z = state[Z] != 0
+    cpu.c = state[C] != 0
+    cpu.status = match state[STATUS] {
+        0 => .Running,
+        1 => .Halted,
+        _ => .Illegal,
+    }
+    cpu
+}
+
+priv fn store(cpu: blood_cpu.emu.Cpu, mut state: [u8]) {
+    for a in 0..blood_cpu.isa.MEM_SIZE { state[a] = cpu.mem[a] }
+    for i in 0..4u64 { state[REGS + i] = cpu.regs[i] }
+    state[PC] = cpu.pc
+    state[Z] = if cpu.z { 1 } else { 0 }
+    state[C] = if cpu.c { 1 } else { 0 }
+    state[STATUS] = match cpu.status {
+        .Running => 0,
+        .Halted => 1,
+        .Illegal => 2,
+    }
+}
+
+/// Copies as much of `text` as fits, and returns how many bytes that was.
+priv fn write(text: str, mut out: [u8]) -> u64 {
+    let n = std.num.min(text.len(), out.len())
+    for i in 0..n { out[i] = text.byte(i) }
+    n
+}
