@@ -1,0 +1,123 @@
+/// The command line: `asm`, `run` and `dis`.
+namespace blood_cpu
+
+/// An assembler, emulator and disassembler for the blood-cpu ISA.
+@derive(cli.Command)
+@cli.Command(name: "blood-cpu", version: "0.1.0")
+pub enum Command {
+    /// Assemble a source file into a .hex file.
+    Asm {
+        @cli.Command(positional: true, help: "Assembly source (.asm)")
+        file: str,
+        @cli.Command(short: "o", help: "Output file; the default is the source name with .hex")
+        out: Option<str>,
+    },
+    /// Run a .hex file until HALT.
+    Run {
+        @cli.Command(positional: true, help: "Program (.hex)")
+        file: str,
+        @cli.Command(help: "Print registers, flags and PC after each instruction")
+        step: bool,
+        @cli.Command(help: "Print all of memory at the end")
+        mem: bool,
+        @cli.Command(help: "Stop after this many instructions", default: "100000")
+        max_steps: u64,
+    },
+    /// Turn a .hex file back into assembly.
+    Dis {
+        @cli.Command(positional: true, help: "Program (.hex)")
+        file: str,
+    },
+}
+
+/// Something that stops a command, with a message for the user.
+priv struct Stop { message: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    run_command(std.os.args())
+}
+
+/// The exit code: 0 on success, 1 if the work failed and 2 for a wrong command line.
+pub fn run_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let command = cli.parse<Command>(args) catch { u => return cli.report(move u) }
+    try {
+        match command {
+            .Asm { file, out } => assemble_file(file, out)?,
+            .Run { file, step, mem, max_steps } => run_file(file, step, mem, max_steps)?,
+            .Dis { file } => std.sys.Stdio.write_out(load(file)?.disassemble())?,
+        }
+        0
+    } catch {
+        Stop { message } => {
+            std.sys.Stdio.eprintln(message)
+            1
+        },
+        std.sys.IoError { .. } => 1,
+    }
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Stop } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail Stop { message: "$path: can't read the file" },
+        std.Malformed { .. } => fail Stop { message: "$path: not a UTF-8 text file" },
+    }
+}
+
+priv fn load(path: str) -> blood_cpu.image.Image needs { std.sys.Fs } fails { Stop } {
+    let text = read_file(path)?
+    blood_cpu.image.Image.from_hex(text) catch {
+        blood_cpu.image.Fault { line, message } => fail Stop { message: "$path:$line: $message" }
+    }
+}
+
+priv fn assemble_file(path: str, out: Option<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let source = read_file(path)?
+    let image = blood_cpu.assembler.assemble(source) catch {
+        blood_cpu.assembler.Rejected { faults } => fail Stop {
+            message: std.text.join(["$path:${f.line}: ${f.message}" for f in faults], "\n"),
+        }
+    }
+    let dest = if out is .Some(o) { o.clone() } else { hex_name(path) }
+    if dest == path { fail Stop { message: "$path: the output would overwrite the source" } }
+    std.sys.write_text(dest, image.to_hex()) catch {
+        std.sys.IoError { .. } => fail Stop { message: "$dest: can't write the file" }
+    }
+    std.sys.Stdio.write_out("wrote $dest\n")?
+}
+
+priv fn hex_name(path: str) -> str {
+    "${std.text.strip_suffix(path, ".asm") ?? path.clone()}.hex"
+}
+
+priv fn run_file(path: str, step: bool, mem: bool, max_steps: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let image = load(path)?
+    let cpu = blood_cpu.emu.Cpu.new(image.bytes.clone())
+    let steps: u64 = 0
+    if step {
+        std.sys.Stdio.write_out("                          ${cpu.show_state()}  (reset)\n")?
+        while cpu.status == .Running && steps < max_steps {
+            std.sys.Stdio.write_out(trace_step(mut cpu))?
+            steps += 1
+        }
+    } else {
+        steps = cpu.run(max_steps)
+        std.sys.Stdio.write_out("${cpu.show_state()}\n")?
+    }
+    if mem { std.sys.Stdio.write_out(cpu.show_memory())? }
+    let at = blood_cpu.isa.hex2(cpu.pc)
+    match cpu.status {
+        .Halted => std.sys.Stdio.write_out("halted at 0x$at after $steps instructions\n")?,
+        .Illegal => fail Stop { message: "illegal instruction at 0x$at after $steps instructions" },
+        .Running => fail Stop { message: "stopped at 0x$at: still running after $steps instructions (see --max-steps)" },
+    }
+}
+
+/// Runs one instruction and describes it: its address and text, then the state after it.
+priv fn trace_step(mut cpu: blood_cpu.emu.Cpu) -> str {
+    let out = "${blood_cpu.isa.hex2(cpu.pc)}: "
+    let text = if cpu.current() is .Some(i) { i.to_text() } else { "(illegal)" }
+    out.push_pad_end(text, 22, std.text.Char(32))
+    cpu.step()
+    out.push("${cpu.show_state()}\n")
+    out
+}
