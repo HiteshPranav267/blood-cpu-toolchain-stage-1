@@ -1,0 +1,106 @@
+/// The ISA-level emulator. ISA.md defines every case.
+namespace blood_cpu.emu
+
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Running
+    Halted
+    /// Stopped on a reserved opcode.
+    Illegal
+}
+
+@derive(Eq)
+pub struct Cpu {
+    pub regs: [u8; 4]
+    pub pc: u8
+    pub z: bool
+    pub c: bool
+    pub mem: Vec<u8>
+    pub status: Status
+}
+
+/// A CPU just after reset, with `mem` loaded. `mem` holds 256 bytes.
+pub fn Cpu.new(move mem: Vec<u8>) -> Cpu requires mem.len() == blood_cpu.isa.MEM_SIZE {
+    Cpu { regs: [0, 0, 0, 0], pc: 0, z: false, c: false, mem, status: .Running }
+}
+
+/// The instruction at `PC`, or `.None` if its opcode is reserved.
+pub fn Cpu.current(cpu: Cpu) -> Option<blood_cpu.isa.Instr> {
+    let at = cpu.pc.to_u64()
+    blood_cpu.isa.decode(cpu.mem[at], cpu.mem[at + 1])
+}
+
+/// Runs one instruction. Does nothing once the CPU has stopped.
+pub fn Cpu.step(mut cpu: Cpu) {
+    if cpu.status != .Running { return }
+    let .Some(i) = cpu.current() else {
+        cpu.status = .Illegal
+        return
+    }
+    let rd = i.rd.to_u64()
+    let a = cpu.regs[rd]
+    let b = cpu.regs[i.rs.to_u64()]
+    let addr = b.wrapping_add(i.imm).to_u64()
+    let next = cpu.pc.wrapping_add(2)
+    match i.op {
+        .Halt => {
+            cpu.status = .Halted
+            return
+        },
+        .Ldi => cpu.regs[rd] = i.imm,
+        .Load => cpu.regs[rd] = cpu.mem[addr],
+        .Store => cpu.mem[addr] = a,
+        .Mov => cpu.regs[rd] = b,
+        .Add => cpu.set_result(rd, a.wrapping_add(b), a.to_u64() + b.to_u64() > 255),
+        .Sub => cpu.set_result(rd, a.wrapping_sub(b), a < b),
+        .And => cpu.set_result(rd, a & b, false),
+        .Or => cpu.set_result(rd, a | b, false),
+        .Xor => cpu.set_result(rd, a ^ b, false),
+        .Jmp => next = i.imm & 0xFE,
+        .Beq => {
+            if cpu.z { next = i.imm & 0xFE }
+        },
+        .Bcs => {
+            if cpu.c { next = i.imm & 0xFE }
+        },
+    }
+    cpu.pc = next
+}
+
+/// Writes an ALU result and its flags.
+priv fn Cpu.set_result(mut cpu: Cpu, rd: u64, v: u8, carry: bool) {
+    cpu.regs[rd] = v
+    cpu.z = v == 0
+    cpu.c = carry
+}
+
+/// Runs until the CPU stops or has run `max_steps` instructions. Returns how many ran, `HALT` included.
+pub fn Cpu.run(mut cpu: Cpu, max_steps: u64) -> u64 {
+    let steps: u64 = 0
+    while cpu.status == .Running && steps < max_steps {
+        cpu.step()
+        steps += 1
+    }
+    steps
+}
+
+/// Registers, flags and PC on one line.
+pub fn Cpu.show_state(cpu: Cpu) -> str {
+    let out = ""
+    for i in 0..4u64 { out.push("R$i=${blood_cpu.isa.hex2(cpu.regs[i])} ") }
+    out.push(" Z=${bit(cpu.z)} C=${bit(cpu.c)}  PC=${blood_cpu.isa.hex2(cpu.pc)}")
+    out
+}
+
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+
+/// All of memory in hex, 16 bytes to a row.
+pub fn Cpu.show_memory(cpu: Cpu) -> str {
+    let out = ""
+    for row in 0..16u64 {
+        out.push("${blood_cpu.isa.hex2((row * 16).to_u8())}:")
+        for col in 0..16u64 { out.push(" ${blood_cpu.isa.hex2(cpu.mem[row * 16 + col])}") }
+        out.push("\n")
+    }
+    out
+}
