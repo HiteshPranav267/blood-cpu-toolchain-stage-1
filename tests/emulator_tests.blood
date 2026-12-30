@@ -1,0 +1,100 @@
+namespace blood_cpu.emulator_tests
+
+priv fn load(source: str) -> blood_cpu.emu.Cpu fails { blood_cpu.assembler.Rejected } {
+    blood_cpu.emu.Cpu.new(blood_cpu.assembler.assemble(source)?.bytes.clone())
+}
+
+/// The CPU after `source` has run, for at most 1000 instructions.
+priv fn finish(source: str) -> blood_cpu.emu.Cpu fails { blood_cpu.assembler.Rejected } {
+    let cpu = load(source)?
+    let _ = cpu.run(1000)
+    cpu
+}
+
+/// `R0`, `Z` and `C` after `op R0, R1`.
+priv fn alu(op: str, a: u8, b: u8) -> (u8, bool, bool) fails { blood_cpu.assembler.Rejected } {
+    let cpu = finish("LDI R0, $a\nLDI R1, $b\n$op R0, R1\nHALT")?
+    (cpu.regs[0], cpu.z, cpu.c)
+}
+
+test "ALU results and flags at the edges" {
+    assert alu("ADD", 200, 55)? == (255, false, false)
+    assert alu("ADD", 200, 56)? == (0, true, true)
+    assert alu("ADD", 255, 255)? == (254, false, true)
+    assert alu("SUB", 5, 5)? == (0, true, false)
+    assert alu("SUB", 5, 6)? == (255, false, true)
+    assert alu("AND", 0xF0, 0x0F)? == (0, true, false)
+    assert alu("OR", 0xF0, 0x0F)? == (255, false, false)
+    assert alu("XOR", 0xFF, 0x0F)? == (0xF0, false, false)
+}
+
+test "both operands can be the same register" {
+    let cpu = finish("LDI R1, 200\nADD R1, R1\nHALT")?
+    assert cpu.regs[1] == 144 && cpu.c
+}
+
+test "logic clears carry; moves and memory keep flags" {
+    let set = "LDI R0, 255\nLDI R1, 1\nADD R0, R1\n"
+    let kept = finish("${set}LDI R2, 9\nMOV R3, R2\nSTORE R3, [R2]\nLOAD R0, [R2]\nHALT")?
+    assert kept.z && kept.c && kept.regs[0] == 9
+    let cleared = finish("${set}AND R0, R0\nHALT")?
+    assert cleared.z && !cleared.c
+}
+
+test "branches" {
+    let taken = finish("SUB R0, R0\nBEQ yes\nHALT\nyes: LDI R1, 1\nHALT")?
+    assert taken.regs[1] == 1
+    let less = finish("LDI R0, 3\nLDI R1, 4\nSUB R0, R1\nBCS yes\nHALT\nyes: LDI R2, 1\nHALT")?
+    assert less.regs[2] == 1
+    let not_taken = finish("BEQ no\nBCS no\nLDI R1, 7\nHALT\nno: LDI R1, 9\nHALT")?
+    assert not_taken.regs[1] == 7
+}
+
+test "data addresses wrap past 0xFF" {
+    let cpu = finish("LDI R0, 0xFF\nLDI R1, 42\nSTORE R1, [R0+0x41]\nLOAD R2, [R0+0x41]\nHALT")?
+    assert cpu.mem[0x40] == 42 && cpu.regs[2] == 42
+}
+
+test "HALT keeps PC, and later steps do nothing" {
+    let cpu = load("LDI R0, 1\nHALT")?
+    assert cpu.run(1000) == 2
+    assert cpu.pc == 2 && cpu.status == .Halted
+    cpu.step()
+    assert cpu.pc == 2 && cpu.run(1000) == 0
+}
+
+test "a reserved opcode stops the CPU and changes nothing" {
+    let cpu = load("LDI R0, 1\n.byte 0xD5, 0xFF")?
+    let _ = cpu.run(1000)
+    assert cpu.status == .Illegal && cpu.pc == 2
+    assert cpu.regs == [1, 0, 0, 0]
+}
+
+test "PC wraps, and a stored instruction runs" {
+    let wrap = finish("JMP 0xFC\n.org 0xFC\nLDI R0, 0\nSTORE R0, [R0]")?
+    // The STORE at 0xFE clears byte 0, turning the JMP at 0x00 into a HALT.
+    assert wrap.status == .Halted && wrap.pc == 0
+}
+
+test "a self-made odd jump target drops bit 0" {
+    let cpu = finish("LDI R0, 9\nSTORE R0, [R1+5]\nJMP 0\nHALT\nHALT")?
+    assert cpu.status == .Halted && cpu.pc == 8
+}
+
+test "the step limit stops an endless loop" {
+    let cpu = load("a: JMP a")?
+    assert cpu.run(50) == 50 && cpu.status == .Running
+}
+
+test "example programs" {
+    provide { std.sys.Host } {
+        let add = finish(std.sys.Fs.read_text("examples/add.asm")?)?
+        assert add.status == .Halted && add.mem[0x80] == 42
+        let countdown = finish(std.sys.Fs.read_text("examples/countdown.asm")?)?
+        assert countdown.status == .Halted && countdown.regs[0] == 0
+        let fib = finish(std.sys.Fs.read_text("examples/fibonacci.asm")?)?
+        let want: Vec<u8> = [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 0]
+        assert fib.status == .Halted
+        for i in 0..want.len() { assert fib.mem[0x80 + i] == want[i] }
+    }
+}

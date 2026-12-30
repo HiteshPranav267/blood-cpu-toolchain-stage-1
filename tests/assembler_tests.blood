@@ -1,0 +1,106 @@
+namespace blood_cpu.assembler_tests
+
+/// The bytes a source sets, in address order.
+priv fn bytes_of(source: str) -> Vec<u8> fails { blood_cpu.assembler.Rejected } {
+    let m = blood_cpu.assembler.assemble(source)?
+    [m.bytes[i] for i in 0..m.bytes.len() if m.used[i]]
+}
+
+/// The faults in a source as `line: message`, one per line; empty if it assembles.
+priv fn faults_of(source: str) -> str {
+    try {
+        let _ = blood_cpu.assembler.assemble(source)?
+        ""
+    } catch {
+        blood_cpu.assembler.Rejected { faults } => std.text.join(["${f.line}: ${f.message}" for f in faults], "\n"),
+    }
+}
+
+test "every instruction encodes as ISA.md says" {
+    assert bytes_of("HALT")? == [0x00, 0x00]
+    assert bytes_of("LDI R0, 5")? == [0x10, 0x05]
+    assert bytes_of("LOAD R1, [R2+0x10]")? == [0x26, 0x10]
+    assert bytes_of("STORE R3, [R2]")? == [0x3E, 0x00]
+    assert bytes_of("MOV R1, R3")? == [0x47, 0x00]
+    assert bytes_of("ADD R0, R1")? == [0x51, 0x00]
+    assert bytes_of("SUB R2, R1")? == [0x69, 0x00]
+    assert bytes_of("AND R3, R0")? == [0x7C, 0x00]
+    assert bytes_of("OR R0, R3")? == [0x83, 0x00]
+    assert bytes_of("XOR R3, R3")? == [0x9F, 0x00]
+    assert bytes_of("JMP 0xFE")? == [0xA0, 0xFE]
+    assert bytes_of("BEQ 0x0C")? == [0xB0, 0x0C]
+    assert bytes_of("BCS 12")? == [0xC0, 0x0C]
+}
+
+test "case, spacing, comments and line endings" {
+    assert bytes_of("  ldi r0 ,5 ; five\r\n\n; only a comment — é\n\tHalt\n")? == [0x10, 0x05, 0x00, 0x00]
+    assert bytes_of("")?.is_empty()
+}
+
+test "labels work forwards, backwards, alone and stacked" {
+    assert bytes_of("a: b:\nJMP end\nJMP b\nend: HALT")? == [0xA0, 0x04, 0xA0, 0x00, 0x00, 0x00]
+    assert bytes_of("LDI R1, data\n.org 0x80\ndata: .byte data, 1")? == [0x14, 0x80, 0x80, 0x01]
+}
+
+test "immediates run from -128 to 255" {
+    assert bytes_of(".byte -128, -1, 0, 255, 0xff")? == [0x80, 0xFF, 0x00, 0xFF, 0xFF]
+    assert faults_of("LDI R0, 256") == "1: value 256 is out of range -128 to 255"
+    assert faults_of("LDI R0, -129") == "1: value -129 is out of range -128 to 255"
+    assert faults_of("LDI R0, 99999999999999999999") == "1: number `99999999999999999999` is too big"
+    assert faults_of("LDI R0, 0x") == "1: bad number `0x`"
+    assert faults_of("LDI R0, 12ab") == "1: bad number `12ab`"
+}
+
+test "operand faults say what was expected" {
+    assert faults_of("FOO R1") == "1: unknown instruction `FOO`"
+    assert faults_of("ADD R0, 5") == "1: expected a register (R0 to R3), got `5`"
+    assert faults_of("ADD R0, R4") == "1: expected a register (R0 to R3), got `R4`"
+    assert faults_of("LDI R0") == "1: expected `,` at the end of the line"
+    assert faults_of("LDI R0, R1") == "1: expected a number or label, got `R1`"
+    assert faults_of("LOAD R0, [R1") == "1: expected `]` at the end of the line"
+    assert faults_of("HALT 3") == "1: unexpected `3` after the instruction"
+    assert faults_of("5") == "1: expected an instruction, got `5`"
+    assert faults_of("LDI R0, #5") == "1: unexpected character `#`"
+    assert faults_of("LDI R0, é") == "1: unexpected character: only ASCII is allowed outside comments"
+    assert faults_of(".word 5") == "1: unknown directive `.word`"
+    assert faults_of(".org 256") == "1: `.org` address 256 is out of range 0 to 255"
+}
+
+test "label faults" {
+    assert faults_of("JMP nowhere") == "1: label `nowhere` is not defined"
+    assert faults_of("a: HALT\na: HALT") == "2: label `a` is already defined on line 1"
+    assert faults_of("add: HALT") == "1: `add` is reserved and can't be a label"
+    assert faults_of("r2: HALT") == "1: `r2` is reserved and can't be a label"
+}
+
+test "address faults" {
+    assert faults_of("JMP 3") == "1: jump target 0x03 is odd; instructions start at even addresses"
+    assert faults_of(".byte 1\nHALT") == "2: `HALT` would start at odd address 0x01; add a `.byte 0` or `.org` before it"
+    assert faults_of("HALT\n.org 0\nHALT") == "3: address 0x00 is already used by line 1"
+    assert faults_of(".org 0xFE\nHALT\nHALT") == "3: the program goes past the last address, 0xFF"
+    assert faults_of(".org 0xFE\nHALT") == ""
+}
+
+test "all faulty lines are reported in order" {
+    assert faults_of("JMP nowhere\nFOO\nHALT\nLDI R0, 300")
+        == "1: label `nowhere` is not defined\n2: unknown instruction `FOO`\n4: value 300 is out of range -128 to 255"
+}
+
+test "hex files load back, and bad ones name the line" {
+    let m = blood_cpu.assembler.assemble("LDI R0, 1\nHALT\n.org 0x80\n.byte 7")?
+    assert blood_cpu.image.Image.from_hex(m.to_hex())? == m
+    assert m.to_hex() == "10 01 // 00: LDI R0, 0x01\n00 00 // 02: HALT\n@80\n07    // 80: .byte 0x07\n"
+    assert hex_fault("10\nzz") == "2: bad byte `zz`: expected 00 to FF"
+    assert hex_fault("@100") == "1: bad address `@100`: expected @00 to @FF"
+    assert hex_fault("01 @00 02") == "1: address 0x00 is set twice"
+    assert hex_fault("@FF 01 02") == "1: the program goes past the last address, 0xFF"
+}
+
+priv fn hex_fault(text: str) -> str {
+    try {
+        let _ = blood_cpu.image.Image.from_hex(text)?
+        ""
+    } catch {
+        blood_cpu.image.Fault { line, message } => "$line: $message",
+    }
+}

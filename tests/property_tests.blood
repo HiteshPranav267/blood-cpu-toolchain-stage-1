@@ -1,0 +1,86 @@
+namespace blood_cpu.property_tests
+
+/// A random instruction the assembler can write.
+priv fn any_instr(mut t: std.Tape) -> blood_cpu.isa.Instr {
+    let op = blood_cpu.isa.OPS[t.pick(blood_cpu.isa.OPS.len())]
+    let rd = t.pick(4).to_u8()
+    let rs = t.pick(4).to_u8()
+    let imm = t.pick(256).to_u8()
+    match op.shape() {
+        .Bare => .{ op },
+        .RegImm => .{ op, rd, imm },
+        .RegMem => .{ op, rd, rs, imm },
+        .RegReg => .{ op, rd, rs },
+        .Target => .{ op, imm: imm & 0xFE },
+    }
+}
+
+/// An image with random bytes at random addresses.
+priv fn any_image(mut t: std.Tape) -> blood_cpu.image.Image {
+    let m = blood_cpu.image.Image.new()
+    for _ in 0..t.pick(24) {
+        let at = t.pick(256)
+        for i in 0..(1 + t.pick(12)) {
+            if at + i < 256 { let _ = m.place(at + i, t.pick(256).to_u8()) }
+        }
+    }
+    m
+}
+
+test "all 65536 words: a legal one decodes and encodes back" {
+    for word in 0..65536u64 {
+        let high = (word >> 8).to_u8()
+        let low = (word & 255).to_u8()
+        if blood_cpu.isa.decode(high, low) is .Some(i) {
+            assert i.high() == high && i.imm == low
+        } else {
+            assert high >= 0xD0
+        }
+    }
+}
+
+test "random programs assemble, disassemble back, and run without crashing" (seed: u64, mut t: std.Tape) {
+    let program = [any_instr(mut t) for _ in 0..(1 + t.pick(128))]
+    let source = std.text.join([i.to_text() for i in program], "\n")
+    let m = blood_cpu.assembler.assemble(source)?
+    for k in 0..program.len() {
+        assert m.bytes[2 * k] == program[k].high() && m.bytes[2 * k + 1] == program[k].imm
+    }
+    assert blood_cpu.assembler.assemble(m.disassemble())? == m
+
+    let cpu = blood_cpu.emu.Cpu.new(m.bytes.clone())
+    let steps = cpu.run(2000)
+    assert cpu.pc % 2 == 0
+    assert steps == 2000 || cpu.status != .Running
+}
+
+test "any image survives disassembly and the hex format" (seed: u64, mut t: std.Tape) {
+    let m = any_image(mut t)
+    assert blood_cpu.assembler.assemble(m.disassemble())? == m
+    assert blood_cpu.image.Image.from_hex(m.to_hex())? == m
+}
+
+test "random memory runs without crashing" (seed: u64, mut t: std.Tape) {
+    let cpu = blood_cpu.emu.Cpu.new([t.pick(256).to_u8() for _ in 0..256u64])
+    let _ = cpu.run(2000)
+    assert cpu.mem.len() == 256 && cpu.pc % 2 == 0
+}
+
+test "random text never crashes the assembler or the hex reader" (seed: u64, mut t: std.Tape) {
+    let words = ["LDI", "add", "R0", "r3", ",", "[", "]", "+", ":", "x", ".org", ".byte", "-1", "0x", "999", ";", "\n", " ", "@", "é", "FF"]
+    let text = ""
+    for _ in 0..t.pick(60) {
+        text.push(words[t.pick(words.len())])
+        if t.bool() { text.push(" ") }
+    }
+    text.push(t.utf8(20))
+    let assembled = try {
+        let m = blood_cpu.assembler.assemble(text)?
+        m.used.len() == 256
+    } catch { blood_cpu.assembler.Rejected { faults } => !faults.is_empty() }
+    let loaded = try {
+        let m = blood_cpu.image.Image.from_hex(text)?
+        m.used.len() == 256
+    } catch { blood_cpu.image.Fault { line, .. } => line > 0 }
+    assert assembled && loaded
+}

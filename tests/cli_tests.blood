@@ -1,0 +1,44 @@
+/// The commands, run against an in-memory file system and captured output.
+namespace blood_cpu.cli_tests
+
+test "asm, run and dis" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("p.asm", "LDI R0, 5\nHALT\n")?
+        assert blood_cpu.run_command(["asm", "p.asm"]) == 0
+        assert std.sys.Fs.read_text("p.hex")? == "10 05 // 00: LDI R0, 0x05\n00 00 // 02: HALT\n"
+        assert blood_cpu.run_command(["asm", "p.asm", "-o", "q.hex"]) == 0
+        assert std.sys.Fs.read_text("q.hex")? == std.sys.Fs.read_text("p.hex")?
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert blood_cpu.run_command(["run", "p.hex", "--step"]) == 0
+        let trace = std.sys.Stdio.Capture.stdout_text()?
+        assert trace.contains("00: LDI R0, 0x05          R0=05 R1=00 R2=00 R3=00  Z=0 C=0  PC=02\n")
+        assert trace.ends_with("halted at 0x02 after 2 instructions\n")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert blood_cpu.run_command(["dis", "p.hex"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "LDI R0, 0x05\nHALT\n"
+    }
+}
+
+test "failures exit 1 and name the file and line" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("bad.asm", "HALT\nFOO\nJMP x\n")?
+        assert blood_cpu.run_command(["asm", "bad.asm"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()? == "bad.asm:2: unknown instruction `FOO`\nbad.asm:3: label `x` is not defined\n"
+        assert !std.sys.Fs.exists("bad.hex")?
+        assert blood_cpu.run_command(["run", "missing.hex"]) == 1
+
+        std.sys.write_text("loop.hex", "A0 00")?
+        assert blood_cpu.run_command(["run", "loop.hex", "--max-steps", "10"]) == 1
+        std.sys.write_text("illegal.hex", "D0 00")?
+        assert blood_cpu.run_command(["run", "illegal.hex"]) == 1
+        assert blood_cpu.run_command(["asm", "bad.asm", "-o", "bad.asm"]) == 1
+    }
+}
+
+test "a wrong command line exits 2" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert blood_cpu.run_command(["frob"]) == 2
+    }
+}
