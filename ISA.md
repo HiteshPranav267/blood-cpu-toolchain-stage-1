@@ -1,8 +1,8 @@
 # blood-cpu ISA
 
-Status: **proposed**, awaiting approval.
+Status: **approved** for Stage 1.
 
-An 8-bit load/store CPU with 12 instructions. The same document is the
+An 8-bit load/store CPU with 13 instructions. The same document is the
 reference for the emulator (Stage 1) and the gate-level CPU (Stage 3), so every
 case, including illegal opcodes and wrap-around, has one defined result.
 
@@ -51,7 +51,8 @@ Every instruction is 16 bits, in one format:
 | `0x9` | `XOR Rd, Rs` | `Rd = Rd ^ Rs` | result = 0 | 0 |
 | `0xA` | `JMP addr` | `PC = addr` | – | – |
 | `0xB` | `BEQ addr` | `if Z = 1 then PC = addr` | – | – |
-| `0xC`–`0xF` | reserved | Illegal instruction (see below) | – | – |
+| `0xC` | `BCS addr` | `if C = 1 then PC = addr` | – | – |
+| `0xD`–`0xF` | reserved | Illegal instruction (see below) | – | – |
 
 Fields each instruction uses:
 
@@ -63,9 +64,11 @@ Fields each instruction uses:
 | `STORE` | **source data** | base address | offset |
 | `MOV` | destination | source | |
 | `ADD` `SUB` `AND` `OR` `XOR` | destination and left operand | right operand | |
-| `JMP` `BEQ` | | | target address |
+| `JMP` `BEQ` `BCS` | | | target address |
 
 `STORE` lists the register first, like `LOAD`, so the base address is always in `rs`.
+
+After `SUB Rd, Rs`, `BEQ` branches if they were equal and `BCS` if `Rd < Rs` (unsigned).
 
 ## Rules that apply everywhere
 
@@ -115,7 +118,7 @@ Text in the format Verilog's `$readmemh` reads, so Stage 3 can load the same fil
 14 16 // 02: LDI R1, 0x16
 51 00 // 04: ADD R0, R1
 @80
-00
+00    // 80: .byte 0x00
 ```
 
 Two hex digits per byte, `@` sets the address in hex, and `//` starts a comment. Bytes not listed are 0.
